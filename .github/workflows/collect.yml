@@ -23,6 +23,7 @@ jobs:
 
       - name: Fetch Finavia snapshot and upload to Cloudflare R2
         env:
+          REQUIRE_R2: "1"
           FINAVIA_API_KEY: ${{ secrets.FINAVIA_API_KEY }}
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

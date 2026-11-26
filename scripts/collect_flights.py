@@ -181,21 +181,33 @@ def main() -> int:
     gz_bytes = serialize_jsonl_gz(records)
     object_key = f"raw/{now.strftime('%Y-%m-%d')}/flights_{now.strftime('%H')}.jsonl.gz"
 
-    r2_endpoint = os.environ.get("R2_ENDPOINT_URL", "").strip()
-    r2_access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
-    r2_secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
-    r2_bucket = os.environ.get("R2_BUCKET_NAME", "").strip()
+    r2_vars = {
+        "R2_ENDPOINT_URL": os.environ.get("R2_ENDPOINT_URL", "").strip(),
+        "R2_ACCESS_KEY_ID": os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
+        "R2_SECRET_ACCESS_KEY": os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
+        "R2_BUCKET_NAME": os.environ.get("R2_BUCKET_NAME", "").strip(),
+    }
+    missing_r2 = [k for k, v in r2_vars.items() if not v]
 
-    if all((r2_endpoint, r2_access_key, r2_secret_key, r2_bucket)):
+    if not missing_r2:
         upload_to_r2(
             data=gz_bytes,
             object_key=object_key,
-            endpoint_url=r2_endpoint,
-            access_key_id=r2_access_key,
-            secret_access_key=r2_secret_key,
-            bucket_name=r2_bucket,
+            endpoint_url=r2_vars["R2_ENDPOINT_URL"],
+            access_key_id=r2_vars["R2_ACCESS_KEY_ID"],
+            secret_access_key=r2_vars["R2_SECRET_ACCESS_KEY"],
+            bucket_name=r2_vars["R2_BUCKET_NAME"],
         )
-        print(f"Uploaded {len(records)} records ({len(gz_bytes)} bytes) to s3://{r2_bucket}/{object_key}")
+        print(
+            f"Uploaded {len(records)} records ({len(gz_bytes)} bytes) to "
+            f"s3://{r2_vars['R2_BUCKET_NAME']}/{object_key}"
+        )
+    elif os.environ.get("REQUIRE_R2") == "1":
+        print(
+            f"ERROR: Missing required R2 environment variables: {', '.join(missing_r2)}",
+            file=sys.stderr,
+        )
+        return 1
     else:
         repo_root = Path(__file__).resolve().parent.parent
         out_path = repo_root / "data" / object_key
