@@ -1,6 +1,7 @@
 """Minimal hourly snapshot collector for Helsinki-Vantaa (HEL) flights via Finavia API.
 
 Uses only the Python standard library so GitHub Actions runs in ~3 seconds with zero pip installs.
+Drops redundant multilingual labels, always-null columns, and constant fields at ingestion time.
 """
 
 from __future__ import annotations
@@ -17,6 +18,31 @@ from pathlib import Path
 DEFAULT_ENDPOINT = "https://apigw.finavia.fi/flights/public/v0/flights/all/HEL"
 FINAVIA_NS = {"f": "http://www.finavia.fi/FlightsService.xsd"}
 
+# Only retain fields with modeling or operational value.
+KEEP_FIELDS = (
+    "sdate",
+    "fltnr",
+    "acreg",
+    "actype",
+    "route_1",
+    "route_2",
+    "sdt",
+    "est_d",
+    "act_d",
+    "ablk_d",
+    "calls_1",
+    "calls_2",
+    "calls_3",
+    "calls_4",
+    "gate",
+    "gate_prv",
+    "park",
+    "park_prv",
+    "chkarea",
+    "prm",
+)
+CODESHARE_FIELDS = tuple(f"cflight_{i}" for i in range(1, 7))
+
 
 def fetch_raw_payload(endpoint: str, api_key: str) -> tuple[bytes, str]:
     req = urllib.request.Request(
@@ -31,6 +57,21 @@ def fetch_raw_payload(endpoint: str, api_key: str) -> tuple[bytes, str]:
         return resp.read(), content_type
 
 
+def normalize_record(raw: dict[str, str | None], snapshot_ts: str, direction: str) -> dict:
+    row: dict[str, str | int | None] = {
+        "snapshot_ts": snapshot_ts,
+        "direction": direction,
+    }
+    for field in KEEP_FIELDS:
+        val = raw.get(field)
+        row[field] = val.strip() if isinstance(val, str) and val.strip() else None
+
+    row["codeshare_count"] = sum(
+        1 for f in CODESHARE_FIELDS if isinstance(raw.get(f), str) and raw[f].strip()
+    )
+    return row
+
+
 def parse_xml_flights(payload: bytes, snapshot_ts: str) -> list[dict]:
     root = ET.fromstring(payload)
     records: list[dict] = []
@@ -43,14 +84,11 @@ def parse_xml_flights(payload: bytes, snapshot_ts: str) -> list[dict]:
         if body is None:
             continue
         for flight in body.findall("f:flight", FINAVIA_NS):
-            row: dict[str, str | None] = {
-                "snapshot_ts": snapshot_ts,
-                "direction": direction,
+            raw = {
+                child.tag.split("}", 1)[-1]: child.text
+                for child in flight
             }
-            for child in flight:
-                tag = child.tag.split("}", 1)[-1]
-                row[tag] = child.text.strip() if child.text else None
-            records.append(row)
+            records.append(normalize_record(raw, snapshot_ts, direction))
 
     return records
 
@@ -62,7 +100,9 @@ def parse_json_flights(payload: bytes, snapshot_ts: str) -> list[dict]:
     if isinstance(data, list):
         for item in data:
             if isinstance(item, dict):
-                records.append({"snapshot_ts": snapshot_ts, **item})
+                records.append(
+                    normalize_record(item, snapshot_ts, str(item.get("direction", "unknown")))
+                )
     elif isinstance(data, dict):
         for direction in ("dep", "arr"):
             section = data.get(direction)
@@ -75,11 +115,7 @@ def parse_json_flights(payload: bytes, snapshot_ts: str) -> list[dict]:
                     flights = flights.get("flight", [])
             for item in flights:
                 if isinstance(item, dict):
-                    records.append(
-                        {"snapshot_ts": snapshot_ts, "direction": direction, **item}
-                    )
-        if not records:
-            records.append({"snapshot_ts": snapshot_ts, "raw": data})
+                    records.append(normalize_record(item, snapshot_ts, direction))
 
     return records
 
