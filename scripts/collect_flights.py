@@ -1,12 +1,14 @@
 """Minimal hourly snapshot collector for Helsinki-Vantaa (HEL) flights via Finavia API.
 
-Uses only the Python standard library so GitHub Actions runs in ~3 seconds with zero pip installs.
 Drops redundant multilingual labels, always-null columns, and constant fields at ingestion time.
+Uploads compressed JSONL snapshots directly to Cloudflare R2 (or any S3-compatible bucket) when
+R2_* environment variables are configured; otherwise writes locally under data/raw/.
 """
 
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import sys
@@ -120,11 +122,38 @@ def parse_json_flights(payload: bytes, snapshot_ts: str) -> list[dict]:
     return records
 
 
-def save_jsonl_gz(records: list[dict], output_path: Path) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(output_path, "wt", encoding="utf-8") as f:
+def serialize_jsonl_gz(records: list[dict]) -> bytes:
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb") as gz:
         for row in records:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            gz.write((json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+    return buf.getvalue()
+
+
+def upload_to_r2(
+    data: bytes,
+    object_key: str,
+    endpoint_url: str,
+    access_key_id: str,
+    secret_access_key: str,
+    bucket_name: str,
+) -> None:
+    import boto3
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=endpoint_url,
+        aws_access_key_id=access_key_id,
+        aws_secret_access_key=secret_access_key,
+        region_name="auto",
+    )
+    client.put_object(
+        Bucket=bucket_name,
+        Key=object_key,
+        Body=data,
+        ContentType="application/x-ndjson",
+        ContentEncoding="gzip",
+    )
 
 
 def main() -> int:
@@ -149,16 +178,31 @@ def main() -> int:
         print("WARNING: No flight records parsed from API response.", file=sys.stderr)
         return 1
 
-    repo_root = Path(__file__).resolve().parent.parent
-    out_path = (
-        repo_root
-        / "data"
-        / "raw"
-        / now.strftime("%Y-%m-%d")
-        / f"flights_{now.strftime('%H')}.jsonl.gz"
-    )
-    save_jsonl_gz(records, out_path)
-    print(f"Saved {len(records)} flight records to {out_path}")
+    gz_bytes = serialize_jsonl_gz(records)
+    object_key = f"raw/{now.strftime('%Y-%m-%d')}/flights_{now.strftime('%H')}.jsonl.gz"
+
+    r2_endpoint = os.environ.get("R2_ENDPOINT_URL", "").strip()
+    r2_access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+    r2_secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    r2_bucket = os.environ.get("R2_BUCKET_NAME", "").strip()
+
+    if all((r2_endpoint, r2_access_key, r2_secret_key, r2_bucket)):
+        upload_to_r2(
+            data=gz_bytes,
+            object_key=object_key,
+            endpoint_url=r2_endpoint,
+            access_key_id=r2_access_key,
+            secret_access_key=r2_secret_key,
+            bucket_name=r2_bucket,
+        )
+        print(f"Uploaded {len(records)} records ({len(gz_bytes)} bytes) to s3://{r2_bucket}/{object_key}")
+    else:
+        repo_root = Path(__file__).resolve().parent.parent
+        out_path = repo_root / "data" / object_key
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(gz_bytes)
+        print(f"Saved {len(records)} records ({len(gz_bytes)} bytes) locally to {out_path}")
+
     return 0
 
 

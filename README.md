@@ -1,27 +1,16 @@
-# hel-flight-mlops
+# hel-flights-mlops
 
-Hourly snapshot collector and MLOps pipeline for Helsinki-Vantaa Airport (HEL) flight data via the Finavia Public Flights API.
+Hourly snapshot collector and MLOps pipeline for Helsinki-Vantaa Airport (HEL) flight data via the Finavia Public Flights API, stored in Cloudflare R2 (S3-compatible object storage).
 
-## Quick Start (Data Collection)
+## Architecture (Data Collection)
+- **Source**: Finavia Public Flights API (`dep` + `arr` for `HEL`)
+- **Scheduler**: GitHub Actions (`cron: "5 * * * *"`) — 0 EUR/month
+- **Storage**: Cloudflare R2 (`s3://<R2_BUCKET_NAME>/raw/YYYY-MM-DD/flights_HH.jsonl.gz`, ~20 KB/hour)
+- **Code/Data Separation**: Raw snapshots are never committed to Git; `data/` is gitignored.
 
-### 1. Local test
-```bash
-export FINAVIA_API_KEY="YOUR_REGENERATED_API_KEY"
-python scripts/collect_flights.py
-```
-
-### 2. Free 24/7 automated collection (GitHub Actions)
-1. Create a new repository on GitHub (e.g. `hel-flight-mlops`).
-2. Push this folder to GitHub:
-   ```bash
-   git init
-   git add .
-   git commit -m "chore: initial Finavia HEL hourly collector"
-   git branch -M main
-   git remote add origin https://github.com/<YOUR_USERNAME>/hel-flight-mlops.git
-   git push -u origin main
-   ```
-3. In GitHub repository settings: **Settings → Secrets and variables → Actions → New repository secret**
-   - Name: `FINAVIA_API_KEY`
-   - Secret: your Finavia Primary key *(regenerate the key in Finavia Portal first if previously shared)*
-4. Go to **Actions → Collect HEL Flight Snapshots → Run workflow** to verify it immediately. After that, it runs automatically every hour at `:05` UTC and stores compressed snapshots under `data/raw/YYYY-MM-DD/flights_HH.jsonl.gz` (~15 KB per hour).
+## Required GitHub Actions Secrets
+- `FINAVIA_API_KEY`
+- `R2_ENDPOINT_URL`
+- `R2_ACCESS_KEY_ID`
+- `R2_SECRET_ACCESS_KEY`
+- `R2_BUCKET_NAME`
